@@ -24,13 +24,15 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
 #status b{color:#fff}
 #view{touch-action:none;flex:1;overflow:auto;position:relative;background:#aaa8a1;-webkit-overflow-scrolling:touch}
 #stage{position:relative;margin:12px auto;box-shadow:0 2px 10px #0006;background:#fff}
-#stage canvas{display:block}
+#stage{overflow:hidden}
+#stage canvas{position:absolute;display:block;left:0;top:0}
 #ov{position:absolute;left:0;top:0}
 #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:#46433d;line-height:1.9;padding:20px;pointer-events:none}
 #tot{background:#fff;border-top:3px solid var(--line);padding:6px 12px;display:flex;flex-wrap:wrap;gap:4px 22px;align-items:baseline}
-#tot .big{font-size:30px;font-weight:700;color:var(--line);font-variant-numeric:tabular-nums}
+#tot .big{font-size:15px;font-weight:700;color:var(--line);font-variant-numeric:tabular-nums}
 #tot small{font-size:13px;color:#555}
-#calp{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#fff;border:2px solid var(--cal);border-radius:10px;padding:10px;display:none;gap:8px;align-items:center;z-index:5;box-shadow:0 4px 16px #0005;flex-wrap:wrap;max-width:94%}
+#calp,#txp{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#fff;border:2px solid var(--cal);border-radius:10px;padding:10px;display:none;gap:8px;align-items:center;z-index:5;box-shadow:0 4px 16px #0005;flex-wrap:wrap;max-width:94%}
+#txp{border-color:var(--on)}
 #modal{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;z-index:9}
 #modal .box{background:#fff;border-radius:10px;padding:14px;width:min(480px,92vw);max-height:80vh;overflow:auto}
 .row{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #ddd}
@@ -50,6 +52,7 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
   <button id="t-cal">①校正(2点)</button>
   <button id="t-pen" class="on">②ペン</button>
   <button id="t-erase">消しゴム</button>
+  <button id="t-text">文字</button>
   <button id="undo">1本戻す</button>
   <button id="clear">全消去(このページ)</button>
   <span class="sep"></span>
@@ -63,8 +66,15 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
     <input id="calv" type="number" step="0.001" min="0" inputmode="decimal" placeholder="例 5.000" style="width:120px">
     <button id="calok" class="pri">設定</button><button id="calng">やり直す</button>
   </div>
+  <div id="txp">
+    <input id="txv" type="text" placeholder="文字を入力" style="width:210px">
+    <button id="txok" class="pri">配置</button>
+    <span style="font-size:13px">大きさ</span><input id="txs" type="range" min="6" max="200" value="18" style="width:120px">
+    <button id="txdel">削除</button>
+    <span style="font-size:12px;color:#555;width:100%">画面をタップで位置指定→配置。文字をタップで選択→ペンでドラッグ移動・スライダーで拡大縮小</span>
+  </div>
   <div id="stage" style="display:none"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
-  <div id="empty">PDFの平面図を開いてください。<br>①校正で寸法が分かる2点をタップして実寸(m)を入力<br>②ペン(Apple Pencil)でひび割れをなぞると長さと総計が出ます。<br>指は移動(ドラッグ)とピンチ拡大縮小専用です。</div>
+  <div id="empty">PDFの平面図を開いてください。<br>①校正で寸法が分かる2点をタップして実寸(m)を入力<br>②ペン(Apple Pencil)でひび割れをなぞると長さと総計が出ます。<br>指は移動(ドラッグ)とピンチ拡大縮小専用です。文字は「文字」ツールで挿入できます。</div>
 </div>
 <div id="tot">
   <span><small>全ページ総計</small> <span class="big" id="tall">0.00</span> m</span>
@@ -77,7 +87,7 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
 <script>
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
 const $=id=>document.getElementById(id);
-const S={bytes:null,pdf:null,pages:[],cur:0,zoom:1,tool:'pen',cal:[],cur_s:null,tok:0,dirty:false};
+const S={sel:-1,tpos:null,bytes:null,pdf:null,pages:[],cur:0,zoom:1,tool:'pen',cal:[],cur_s:null,tok:0,dirty:false};
 const cv=$('cv'),ov=$('ov'),view=$('view'),stage=$('stage');
 const DPR=Math.min(window.devicePixelRatio||1,2);
 
@@ -90,33 +100,49 @@ const pgTotal=pg=>pg.strokes.reduce((t,s)=>t+(sLen(pg,s)||0),0);
 function smooth(p){if(p.length<4)return p;const o=[p[0]];for(let i=1;i<p.length-1;i++)o.push([(p[i-1][0]+p[i][0]+p[i+1][0])/3,(p[i-1][1]+p[i][1]+p[i+1][1])/3]);o.push(p[p.length-1]);return o}
 
 /* ---------- 描画 ---------- */
-function paint(ctx,pg,k,scaleFont){
-  const f=scaleFont||1;
-  if(pg.cal){
-    ctx.strokeStyle='#1769e0';ctx.fillStyle='#1769e0';ctx.lineWidth=2*f;ctx.setLineDash([6*f,4*f]);
-    ctx.beginPath();ctx.moveTo(pg.cal.a[0]*k,pg.cal.a[1]*k);ctx.lineTo(pg.cal.b[0]*k,pg.cal.b[1]*k);ctx.stroke();ctx.setLineDash([]);
-    [pg.cal.a,pg.cal.b].forEach(p=>{ctx.beginPath();ctx.arc(p[0]*k,p[1]*k,5*f,0,7);ctx.fill()});
-  }
-  S.cal.forEach(p=>{ctx.fillStyle='#1769e0';ctx.beginPath();ctx.arc(p[0]*k,p[1]*k,6*f,0,7);ctx.fill()});
+const FONT='"Hiragino Sans","Yu Gothic",Meiryo,sans-serif';
+const tlines=t=>String(t.str).split('\n');
+function tbox(t){const c=tbox.c||(tbox.c=document.createElement('canvas').getContext('2d'));c.font=`${t.s}px ${FONT}`;const L=tlines(t);return{w:Math.max(...L.map(l=>c.measureText(l).width)),h:L.length*t.s*1.25}}
+function hitText(p){const T=S.pages[S.cur].texts,m=6/S.zoom;for(let i=T.length-1;i>=0;i--){const b=tbox(T[i]);if(p[0]>=T[i].x-m&&p[0]<=T[i].x+b.w+m&&p[1]>=T[i].y-m&&p[1]<=T[i].y+b.h+m)return i}return -1}
+function paint(ctx,pg,k,f,sel,tpos){
   ctx.lineCap='round';ctx.lineJoin='round';
-  pg.strokes.forEach((s,i)=>{
+  pg.strokes.forEach(s=>{
     ctx.strokeStyle='#e5322d';ctx.lineWidth=2.6*f;ctx.beginPath();
     s.forEach((p,j)=>j?ctx.lineTo(p[0]*k,p[1]*k):ctx.moveTo(p[0]*k,p[1]*k));ctx.stroke();
-    const l=sLen(pg,s),m=s[Math.floor(s.length/2)];
-    const t=(i+1)+': '+(l==null?'未校正':l.toFixed(2)+'m');
-    ctx.font=`bold ${12*f}px sans-serif`;const w=ctx.measureText(t).width;
-    ctx.fillStyle='rgba(255,255,255,.88)';ctx.fillRect(m[0]*k+6*f,m[1]*k-16*f,w+8*f,17*f);
-    ctx.fillStyle='#b3140f';ctx.fillText(t,m[0]*k+10*f,m[1]*k-3*f);
   });
+  if(S.cal.length){ctx.strokeStyle=ctx.fillStyle='#1769e0';ctx.lineWidth=2*f;
+    if(S.cal.length===2){ctx.beginPath();ctx.moveTo(S.cal[0][0]*k,S.cal[0][1]*k);ctx.lineTo(S.cal[1][0]*k,S.cal[1][1]*k);ctx.stroke()}
+    S.cal.forEach(p=>{ctx.beginPath();ctx.arc(p[0]*k,p[1]*k,6*f,0,7);ctx.fill()})}
+  (pg.texts||[]).forEach((t,i)=>{
+    ctx.font=`${t.s*k}px ${FONT}`;ctx.textBaseline='top';
+    tlines(t).forEach((l,j)=>{const y=(t.y+j*t.s*1.25)*k;ctx.lineWidth=Math.max(2,t.s*k*.14);ctx.strokeStyle='#fff';ctx.strokeText(l,t.x*k,y);ctx.fillStyle='#111';ctx.fillText(l,t.x*k,y)});
+    if(sel===i){const b=tbox(t);ctx.strokeStyle='#1769e0';ctx.lineWidth=1.5*f;ctx.setLineDash([5*f,4*f]);ctx.strokeRect((t.x-2)*k,(t.y-2)*k,(b.w+4)*k,(b.h+4)*k);ctx.setLineDash([])}});
+  if(tpos){ctx.strokeStyle='#1769e0';ctx.lineWidth=2*f;ctx.beginPath();ctx.moveTo(tpos[0]*k-9*f,tpos[1]*k);ctx.lineTo(tpos[0]*k+9*f,tpos[1]*k);ctx.moveTo(tpos[0]*k,tpos[1]*k-9*f);ctx.lineTo(tpos[0]*k,tpos[1]*k+9*f);ctx.stroke()}
 }
-function redraw(){
-  if(!S.pdf)return;const pg=S.pages[S.cur];
-  const ctx=ov.getContext('2d');ctx.clearRect(0,0,ov.width,ov.height);
-  paint(ctx,pg,S.zoom*DPR,DPR);
-  if(S.cur_s){const ctx2=ctx;ctx2.strokeStyle='#e5322d';ctx2.lineWidth=2.6*DPR;ctx2.lineCap='round';ctx2.beginPath();
-    S.cur_s.forEach((p,j)=>j?ctx2.lineTo(p[0]*S.zoom*DPR,p[1]*S.zoom*DPR):ctx2.moveTo(p[0]*S.zoom*DPR,p[1]*S.zoom*DPR));ctx2.stroke();}
-  totals();
+/* 表示範囲だけをキャンバスに描く(拡大してもボケず・消えない) */
+let WC=null,st=0,raf=0,dragT=null,dragId=null;
+const PAD=300;
+function win(){
+  const sr=stage.getBoundingClientRect(),vr=view.getBoundingClientRect(),pg=S.pages[S.cur],w=pg.w*S.zoom,h=pg.h*S.zoom;
+  return{x0:Math.max(0,Math.floor(vr.left-sr.left-PAD)),y0:Math.max(0,Math.floor(vr.top-sr.top-PAD)),
+         x1:Math.min(w,Math.ceil(vr.right-sr.left+PAD)),y1:Math.min(h,Math.ceil(vr.bottom-sr.top+PAD)),z:S.zoom}}
+const wpx=w=>[Math.max(1,Math.round((w.x1-w.x0)*DPR)),Math.max(1,Math.round((w.y1-w.y0)*DPR))];
+function cssSize(){const pg=S.pages[S.cur];stage.style.width=pg.w*S.zoom+'px';stage.style.height=pg.h*S.zoom+'px'}
+function drawOv(){
+  if(!S.pdf)return;const pg=S.pages[S.cur],w=win(),[W,H]=wpx(w);
+  ov.style.left=w.x0+'px';ov.style.top=w.y0+'px';ov.style.width=(w.x1-w.x0)+'px';ov.style.height=(w.y1-w.y0)+'px';
+  if(ov.width!==W)ov.width=W;if(ov.height!==H)ov.height=H;
+  const ctx=ov.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,W,H);ctx.translate(-w.x0*DPR,-w.y0*DPR);
+  const k=S.zoom*DPR,txt=S.tool==='text';
+  paint(ctx,pg,k,DPR,txt?S.sel:-1,txt?S.tpos:null);
+  if(S.cur_s){ctx.strokeStyle='#e5322d';ctx.lineWidth=2.6*DPR;ctx.lineCap='round';ctx.beginPath();
+    S.cur_s.forEach((p,j)=>j?ctx.lineTo(p[0]*k,p[1]*k):ctx.moveTo(p[0]*k,p[1]*k));ctx.stroke()}
 }
+function redraw(){drawOv();totals()}
+function placeCv(){
+  if(!WC)return;const r=S.zoom/WC.z;
+  cv.style.left=WC.x0*r+'px';cv.style.top=WC.y0*r+'px';cv.style.width=(WC.x1-WC.x0)*r+'px';cv.style.height=(WC.y1-WC.y0)*r+'px';cv.style.visibility='visible'}
+const sched=ms=>{clearTimeout(st);st=setTimeout(renderPdf,ms==null?90:ms)};
 function totals(){
   if(!S.pdf)return;const pg=S.pages[S.cur];
   $('tall').textContent=S.pages.reduce((t,p)=>t+pgTotal(p),0).toFixed(2);
@@ -127,20 +153,19 @@ function totals(){
   $('status').innerHTML=pg.cal?`校正済: 2点=<b>${pg.cal.m}m</b>`:'未校正';
   $('pg').textContent=(S.cur+1)+'/'+S.pages.length;
 }
-async function render(){
-  const my=++S.tok;const page=await S.pdf.getPage(S.cur+1);const pg=S.pages[S.cur];
-  const vp=page.getViewport({scale:S.zoom*DPR});
+async function renderPdf(){
+  if(!S.pdf)return;const my=++S.tok,page=await S.pdf.getPage(S.cur+1);
   if(my!==S.tok)return;
-  const c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;
+  const w=win(),[W,H]=wpx(w);
+  const vp=page.getViewport({scale:S.zoom*DPR,offsetX:-w.x0*DPR,offsetY:-w.y0*DPR});
+  const c=document.createElement('canvas');c.width=W;c.height=H;
   await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
   if(my!==S.tok)return;
-  cv.width=ov.width=vp.width;cv.height=ov.height=vp.height;
-  cv.getContext('2d').drawImage(c,0,0);
-  const w=pg.w*S.zoom,h=pg.h*S.zoom;
-  cv.style.width=ov.style.width=w+'px';cv.style.height=ov.style.height=h+'px';
-  stage.style.width=w+'px';stage.style.height=h+'px';
-  redraw();
+  cv.width=W;cv.height=H;cv.getContext('2d').drawImage(c,0,0);WC=w;placeCv();
 }
+function render(){cssSize();WC=null;cv.style.visibility='hidden';view.scrollLeft=view.scrollTop=0;redraw();renderPdf()}
+view.addEventListener('scroll',()=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;drawOv();sched()})});
+window.addEventListener('resize',()=>{drawOv();sched()});
 
 /* ---------- PDF読込 ---------- */
 async function openPdf(bytes,saved){
@@ -148,7 +173,7 @@ async function openPdf(bytes,saved){
   for(let i=1;i<=S.pdf.numPages;i++){
     const v=(await S.pdf.getPage(i)).getViewport({scale:1});
     const sp=saved&&saved[i-1]||{};
-    S.pages.push({w:v.width,h:v.height,cal:sp.cal||null,strokes:sp.strokes||[]});
+    S.pages.push({w:v.width,h:v.height,cal:sp.cal||null,strokes:sp.strokes||[],texts:sp.texts||[]});
   }
   S.cur=0;S.cal=[];$('empty').style.display='none';stage.style.display='block';
   fit();
@@ -158,60 +183,85 @@ function fit(){
   S.zoom=Math.max(.2,Math.min((view.clientWidth-24)/pg.w,(view.clientHeight-24)/pg.h*1.0)*(pg.w>pg.h?1:1));
   render();
 }
-function setZoom(z){const cx=view.scrollLeft+view.clientWidth/2,cy=view.scrollTop+view.clientHeight/2,o=S.zoom;
-  S.zoom=Math.max(.15,Math.min(8,z));render().then(()=>{view.scrollLeft=cx/o*S.zoom-view.clientWidth/2;view.scrollTop=cy/o*S.zoom-view.clientHeight/2})}
+function setZoom(z,cx,cy){
+  const vr=view.getBoundingClientRect();cx=cx==null?vr.left+vr.width/2:cx;cy=cy==null?vr.top+vr.height/2:cy;
+  const sr=stage.getBoundingClientRect(),ux=(cx-sr.left)/S.zoom,uy=(cy-sr.top)/S.zoom;
+  S.zoom=Math.max(.15,Math.min(8,z));cssSize();
+  const r2=stage.getBoundingClientRect();view.scrollLeft+=r2.left+ux*S.zoom-cx;view.scrollTop+=r2.top+uy*S.zoom-cy;
+  drawOv();placeCv();sched(0);
+}
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
   try{await openPdf(new Uint8Array(await f.arrayBuffer()));if(!$('site').value)$('site').value=f.name.replace(/\.pdf$/i,'');}
   catch(err){alert('PDFを読み込めませんでした: '+err.message)}e.target.value=''};
 
 /* ---------- ツール ---------- */
-function tool(t){S.tool=t;S.cal=[];S.cur_s=null;$('calp').style.display='none';
-  ['hand','cal','pen','erase'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
+function tool(t){S.tool=t;S.cal=[];S.cur_s=null;S.sel=-1;S.tpos=null;dragT=null;$('calp').style.display='none';$('txp').style.display=t==='text'?'flex':'none';syncTx();
+  ['hand','cal','pen','erase','text'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
   view.style.cursor=t==='hand'?'grab':'crosshair';redraw()}
-['hand','cal','pen','erase'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
-const pos=e=>{const r=ov.getBoundingClientRect();return[(e.clientX-r.left)/S.zoom,(e.clientY-r.top)/S.zoom]};
-const inOv=(x,y)=>{const r=ov.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom};
+['hand','cal','pen','erase','text'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
+const pos=e=>{const r=stage.getBoundingClientRect();return[(e.clientX-r.left)/S.zoom,(e.clientY-r.top)/S.zoom]};
+const inOv=(x,y)=>{const r=stage.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom};
 const T=new Map();let G=null,tap=null,penId=null;
 document.addEventListener('gesturestart',e=>e.preventDefault());
-function cssZoom(z){S.zoom=z;const pg=S.pages[S.cur],w=pg.w*z+'px',h=pg.h*z+'px';cv.style.width=ov.style.width=w;cv.style.height=ov.style.height=h;stage.style.width=w;stage.style.height=h}
 const cen=()=>{const p=[...T.values()];return p.length>1?[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2]:p[0]};
 const d2=p=>Math.hypot(p[0][0]-p[1][0],p[0][1]-p[1][1]);
-function startG(){if(!T.size){G=null;return}const c=cen(),r=ov.getBoundingClientRect(),p=[...T.values()];
+function startG(){if(!T.size){G=null;return}const c=cen(),r=stage.getBoundingClientRect(),p=[...T.values()];
   G={z:S.zoom,d:p.length>1?d2(p):0,ux:(c[0]-r.left)/S.zoom,uy:(c[1]-r.top)/S.zoom,two:p.length>1}}
 function moveG(){const p=[...T.values()],c=cen();let nz=S.zoom;
   if(G.two&&p.length>1)nz=Math.max(.15,Math.min(8,G.z*d2(p)/G.d));
-  if(nz!==S.zoom)cssZoom(nz);
-  const r=ov.getBoundingClientRect();view.scrollLeft+=r.left+G.ux*S.zoom-c[0];view.scrollTop+=r.top+G.uy*S.zoom-c[1]}
+  if(nz!==S.zoom){S.zoom=nz;cssSize()}
+  const r=stage.getBoundingClientRect();view.scrollLeft+=r.left+G.ux*S.zoom-c[0];view.scrollTop+=r.top+G.uy*S.zoom-c[1];
+  drawOv();placeCv()}
+function syncTx(){const pg=S.pdf&&S.pages[S.cur],t=pg&&S.sel>=0?pg.texts[S.sel]:null;
+  if(t){$('txv').value=t.str;$('txs').value=t.s}$('txok').textContent=t?'更新':'配置'}
 function act(p,isPen){
   const pg=S.pages[S.cur];
-  if(S.tool==='pen'){if(isPen){S.cur_s=[p];redraw()}}
+  if(S.tool==='pen'){if(isPen){S.cur_s=[p];drawOv()}}
   else if(S.tool==='cal'){
     if(S.cal.length>=2)S.cal=[];S.cal.push(p);
     if(S.cal.length===2){$('calp').style.display='flex';$('calv').value='';setTimeout(()=>$('calv').focus(),50)}
-    redraw();
+    drawOv();
   }else if(S.tool==='erase'){
     let best=-1,bd=14/S.zoom;
     pg.strokes.forEach((s,i)=>s.forEach(q=>{const d=dist(q,p);if(d<bd){bd=d;best=i}}));
     if(best>=0){pg.strokes.splice(best,1);changed();redraw()}
+  }else if(S.tool==='text'){
+    const h=hitText(p);
+    if(h>=0){S.sel=h;S.tpos=null;syncTx();if(isPen){const t=pg.texts[h];dragT={dx:p[0]-t.x,dy:p[1]-t.y}}}
+    else{S.sel=-1;S.tpos=p;syncTx()}
+    drawOv();
   }
 }
+$('txok').onclick=()=>{
+  if(!S.pdf)return;const pg=S.pages[S.cur],str=$('txv').value;if(!str.trim())return;
+  if(S.sel>=0)pg.texts[S.sel].str=str;
+  else{const p=S.tpos||[pg.w/2,pg.h/2];pg.texts.push({x:p[0],y:p[1],s:+$('txs').value,str});S.sel=pg.texts.length-1;S.tpos=null}
+  syncTx();changed();drawOv()};
+$('txv').onkeydown=e=>{if(e.key==='Enter')$('txok').click()};
+$('txs').oninput=()=>{if(S.pdf&&S.sel>=0){S.pages[S.cur].texts[S.sel].s=+$('txs').value;changed();drawOv()}};
+$('txdel').onclick=()=>{if(S.pdf&&S.sel>=0){S.pages[S.cur].texts.splice(S.sel,1);S.sel=-1;$('txv').value='';syncTx();changed();drawOv()}};
 view.addEventListener('pointerdown',e=>{
-  if(!S.pdf||e.target.closest('#calp'))return;
-  if(e.pointerType==='touch'||S.tool==='hand'){  // 指=移動・ピンチ拡大縮小
+  if(!S.pdf||e.target.closest('#calp')||e.target.closest('#txp'))return;
+  if(e.pointerType==='touch'||S.tool==='hand'){  // 指=移動・ピンチ(選択中の文字は指でも移動可)
     e.preventDefault();view.setPointerCapture(e.pointerId);
+    if(S.tool==='text'&&S.sel>=0&&e.pointerType==='touch'&&!T.size){
+      const p=pos(e),t=S.pages[S.cur].texts[S.sel];
+      if(hitText(p)===S.sel){dragT={dx:p[0]-t.x,dy:p[1]-t.y};dragId=e.pointerId;return}}
     if(T.size)tap&&(tap.multi=true);else tap={x:e.clientX,y:e.clientY,t:Date.now(),moved:false,multi:false};
     T.set(e.pointerId,[e.clientX,e.clientY]);startG();return;
   }
   if(!inOv(e.clientX,e.clientY))return;       // ペン/マウス=描画
   e.preventDefault();view.setPointerCapture(e.pointerId);penId=e.pointerId;act(pos(e),true);
+  if(dragT)dragId=e.pointerId;
 });
 view.addEventListener('pointermove',e=>{
+  if(dragT&&e.pointerId===dragId){e.preventDefault();const p=pos(e),t=S.pages[S.cur].texts[S.sel];t.x=p[0]-dragT.dx;t.y=p[1]-dragT.dy;drawOv();return}
   if(T.has(e.pointerId)){e.preventDefault();T.set(e.pointerId,[e.clientX,e.clientY]);
     if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>8)tap.moved=true;moveG();return}
   if(S.cur_s&&e.pointerId===penId){e.preventDefault();
     const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
     evs.forEach(ev=>{const p=pos(ev),l=S.cur_s[S.cur_s.length-1];if(dist(p,l)*S.zoom>=2)S.cur_s.push(p)});
-    redraw();}
+    drawOv();}
 });
 function endStroke(){
   if(!S.cur_s)return;const s=S.cur_s;S.cur_s=null;
@@ -219,28 +269,20 @@ function endStroke(){
   redraw();
 }
 function up(e){
+  if(dragT&&e.pointerId===dragId){dragT=null;dragId=null;changed();return}
   if(T.has(e.pointerId)){
     T.delete(e.pointerId);
-    if(!T.size&&tap){  // 指のタップ: 校正点指定・消しゴムのみ
-      if(e.type==='pointerup'&&!tap.moved&&!tap.multi&&Date.now()-tap.t<500&&(S.tool==='cal'||S.tool==='erase')&&inOv(tap.x,tap.y)){
-        const r=ov.getBoundingClientRect();act([(tap.x-r.left)/S.zoom,(tap.y-r.top)/S.zoom],false)}
+    if(!T.size&&tap){  // 指のタップ: 校正点・消しゴム・文字の位置指定/選択
+      if(e.type==='pointerup'&&!tap.moved&&!tap.multi&&Date.now()-tap.t<500&&['cal','erase','text'].includes(S.tool)&&inOv(tap.x,tap.y)){
+        const r=stage.getBoundingClientRect();act([(tap.x-r.left)/S.zoom,(tap.y-r.top)/S.zoom],false)}
       tap=null}
-    if(G&&G.z!==S.zoom)render();   // ピンチ後に高解像度で再描画
+    if(G&&G.z!==S.zoom)sched(0);   // ピンチ後に高解像度で再描画
     startG();return;
   }
   if(e.pointerId===penId){penId=null;endStroke()}
 }
 view.addEventListener('pointerup',up);view.addEventListener('pointercancel',up);
-$('calok').onclick=()=>{
-  const m=parseFloat($('calv').value);if(!(m>0)){alert('0より大きい距離(m)を入力してください');return}
-  S.pages[S.cur].cal={a:S.cal[0],b:S.cal[1],m};S.cal=[];$('calp').style.display='none';changed();redraw();tool('pen')};
-$('calng').onclick=()=>{S.cal=[];$('calp').style.display='none';redraw()};
-$('undo').onclick=()=>{if(!S.pdf)return;S.pages[S.cur].strokes.pop();changed();redraw()};
-$('clear').onclick=()=>{if(S.pdf&&confirm('このページのひび割れ線をすべて消しますか?')){S.pages[S.cur].strokes=[];changed();redraw()}};
-$('zi').onclick=()=>setZoom(S.zoom*1.25);$('zo').onclick=()=>setZoom(S.zoom/1.25);$('fit').onclick=fit;
-$('prev').onclick=()=>{if(S.pdf&&S.cur>0){S.cur--;S.cal=[];render()}};
-$('next').onclick=()=>{if(S.pdf&&S.cur<S.pages.length-1){S.cur++;S.cal=[];render()}};
-view.addEventListener('wheel',e=>{if(e.ctrlKey&&S.pdf){e.preventDefault();setZoom(S.zoom*(e.deltaY<0?1.1:1/1.1))}},{passive:false});
+view.addEventListener('wheel',e=>{if(e.ctrlKey&&S.pdf){e.preventDefault();setZoom(S.zoom*(e.deltaY<0?1.1:1/1.1),e.clientX,e.clientY)}},{passive:false});
 window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='z'){$('undo').click()}});
 window.addEventListener('beforeunload',e=>{if(S.dirty){e.preventDefault();e.returnValue=''}});
 
@@ -254,7 +296,7 @@ async function save(quiet){
   const name=$('site').value.trim();
   if(!S.pdf){alert('先にPDFを開いてください');return}
   if(!name){alert('現場名を入力してください');$('site').focus();return}
-  try{await tx('readwrite',s=>s.put({name,bytes:S.bytes,pages:S.pages.map(p=>({cal:p.cal,strokes:p.strokes})),updated:Date.now()}));
+  try{await tx('readwrite',s=>s.put({name,bytes:S.bytes,pages:S.pages.map(p=>({cal:p.cal,strokes:p.strokes,texts:p.texts})),updated:Date.now()}));
     S.dirty=false;if(!quiet)flash('「'+name+'」を保存しました');}
   catch(e){alert('保存に失敗しました: '+(e&&e.message||e))}
 }
