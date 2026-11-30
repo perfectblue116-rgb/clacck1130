@@ -65,9 +65,11 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
 </div>
 <div id="view">
   <div id="calp">
-    <span>2点間の実寸(m)</span>
-    <input id="calv" type="number" step="0.001" min="0" inputmode="decimal" placeholder="例 5.000" style="width:120px">
-    <button id="calok" class="pri">設定</button><button id="calng">やり直す</button>
+    <span>2点間の寸法</span>
+    <input id="calv" type="number" step="0.001" min="0" inputmode="decimal" placeholder="例 5000" style="width:110px">
+    <select id="calu" style="font:inherit;font-size:16px;min-height:44px;border-radius:6px"><option value="1000">mm</option><option value="1">m</option></select>
+    <b id="calprev" style="min-width:90px"></b>
+    <button id="calok" class="pri">設定</button><button id="calng">閉じる</button>
   </div>
   <div id="txp">
     <input id="txv" type="text" placeholder="文字を入力" style="width:210px">
@@ -179,7 +181,7 @@ function totals(){
   $('tn').textContent=S.pages.reduce((t,p)=>t+p.strokes.length,0);
   const un=S.pages.filter(p=>p.strokes.length&&!p.cal).length;
   $('warn').textContent=!pg.cal?'このページは未校正です(①校正)':(un?`未校正のページが${un}枚あります`:'');
-  $('status').innerHTML=pg.cal?`校正済: 2点=<b>${pg.cal.m}m</b>`:'未校正';
+  $('status').innerHTML=pg.cal?`校正済: 2点=<b>${pg.cal.m.toFixed(3)}m</b>`:'未校正';
   $('pg').textContent=(S.cur+1)+'/'+S.pages.length;
 }
 async function renderPdf(){
@@ -227,7 +229,9 @@ $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
 function tool(t){S.tool=t;S.cal=[];S.cur_s=null;S.sel=-1;S.esel=-1;S.tpos=null;S.hv=null;S.ghost=null;dragT=null;$('calp').style.display='none';
   $('txp').style.display=t==='text'?'flex':'none';$('elp').style.display=t==='ell'?'flex':'none';syncTx();syncEl();
   ['hand','cal','meas','pen','erase','text','ell'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
-  view.style.cursor=t==='hand'?'grab':'crosshair';redraw()}
+  view.style.cursor=t==='hand'?'grab':'crosshair';
+  if(t==='cal'&&S.pdf&&S.pages[S.cur].cal){$('calp').style.display='flex';$('calu').value='1';$('calv').value=S.pages[S.cur].cal.m;calPrev()}
+  redraw()}
 ['hand','cal','meas','pen','erase','text','ell'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
 const pos=e=>{const r=stage.getBoundingClientRect();return[(e.clientX-r.left)/S.zoom,(e.clientY-r.top)/S.zoom]};
 const inOv=(x,y)=>{const r=stage.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom};
@@ -266,8 +270,9 @@ const snapHv=p=>{const q=snapAt(p);return{p:q||p,snap:!!q}};
 function commitPt(p){
   if(S.cal.length>=2){S.cal=[];$('calp').style.display='none'}
   S.cal.push(p);
+  if(S.cal.length===1)$('calp').style.display='none';
   if(S.cal.length===2){
-    if(S.tool==='cal'){$('calp').style.display='flex';$('calv').value='';setTimeout(()=>$('calv').focus(),50)}
+    if(S.tool==='cal'){$('calp').style.display='flex';$('calv').value='';$('calprev').textContent='';setTimeout(()=>$('calv').focus(),50)}
     else{S.pages[S.cur].meas.push({a:S.cal[0],b:S.cal[1]});S.cal=[];changed()}
   }
   drawOv();
@@ -389,9 +394,13 @@ function up(e){
 view.addEventListener('pointerup',up);view.addEventListener('pointercancel',up);
 /* ---- 校正・編集・表示操作 ---- */
 $('calok').onclick=()=>{
-  const m=parseFloat($('calv').value);if(!(m>0)){alert('0より大きい距離(m)を入力してください');return}
-  if(S.cal.length<2)return;
-  S.pages[S.cur].cal={a:S.cal[0],b:S.cal[1],m};changed();tool('pen');flash('校正しました(2点='+m+'m)')};
+  const m=parseFloat($('calv').value)/+$('calu').value;if(!(m>0)){alert('0より大きい寸法を入力してください');return}
+  try{localStorage.setItem('calu',$('calu').value)}catch(e){}
+  if(S.cal.length<2){const c=S.pages[S.cur].cal;if(!c)return;c.m=m;changed();tool('pen');flash('校正値を更新しました('+m.toFixed(3)+'m)');return}
+  S.pages[S.cur].cal={a:S.cal[0],b:S.cal[1],m};changed();tool('pen');flash('校正しました(2点='+m.toFixed(3)+'m)')};
+const calPrev=()=>{const m=parseFloat($('calv').value)/+$('calu').value;$('calprev').textContent=m>0?'= '+m.toFixed(3)+' m':''};
+$('calv').oninput=calPrev;$('calu').onchange=calPrev;
+try{const u=localStorage.getItem('calu');if(u)$('calu').value=u}catch(e){}
 $('calng').onclick=()=>{S.cal=[];$('calp').style.display='none';drawOv()};
 $('undo').onclick=()=>{if(!S.pdf)return;S.pages[S.cur].strokes.pop();changed();redraw()};
 $('clear').onclick=()=>{if(S.pdf&&confirm('このページのひび割れ線をすべて消しますか?')){S.pages[S.cur].strokes=[];changed();redraw()}};
