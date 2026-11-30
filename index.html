@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ひび割れ長さ計測ツール</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+:root{--ink:#23272b;--bar:#2d3237;--paper:#d9d7d0;--line:#e5322d;--cal:#1769e0;--ok:#2f8f4e;--btn:#454c53;--on:#f2a900}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;color:var(--ink);background:var(--paper);display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;overscroll-behavior:none}
+.bar{background:var(--bar);color:#fff;padding:6px 8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button,.fbtn{font:inherit;font-size:14px;color:#fff;background:var(--btn);border:0;border-radius:6px;min-height:44px;padding:0 12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+button:active,.fbtn:active{filter:brightness(1.25)}
+button.on{background:var(--on);color:#1c1c1c;font-weight:700}
+button.pri{background:var(--ok)}
+button:disabled{opacity:.4}
+input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;border:0;border-radius:6px;padding:0 10px;width:150px}
+.sep{width:1px;align-self:stretch;background:#5b636b;margin:0 2px}
+#status{font-size:13px;color:#cfd4d8;padding:0 4px}
+#status b{color:#fff}
+#view{flex:1;overflow:auto;position:relative;background:#aaa8a1;-webkit-overflow-scrolling:touch}
+#stage{position:relative;margin:12px auto;box-shadow:0 2px 10px #0006;background:#fff}
+#stage canvas{display:block}
+#ov{position:absolute;left:0;top:0}
+#empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:#46433d;line-height:1.9;padding:20px;pointer-events:none}
+#tot{background:#fff;border-top:3px solid var(--line);padding:6px 12px;display:flex;flex-wrap:wrap;gap:4px 22px;align-items:baseline}
+#tot .big{font-size:30px;font-weight:700;color:var(--line);font-variant-numeric:tabular-nums}
+#tot small{font-size:13px;color:#555}
+#calp{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#fff;border:2px solid var(--cal);border-radius:10px;padding:10px;display:none;gap:8px;align-items:center;z-index:5;box-shadow:0 4px 16px #0005;flex-wrap:wrap;max-width:94%}
+#modal{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;z-index:9}
+#modal .box{background:#fff;border-radius:10px;padding:14px;width:min(480px,92vw);max-height:80vh;overflow:auto}
+.row{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #ddd}
+.row .n{flex:1;font-size:15px}.row .n small{display:block;color:#666}
+</style>
+</head>
+<body>
+<div class="bar">
+  <label class="fbtn">PDFを開く<input id="file" type="file" accept="application/pdf" hidden></label>
+  <input id="site" type="text" placeholder="現場名">
+  <button id="save" class="pri">保存</button>
+  <button id="list">現場一覧</button>
+  <button id="export">PDF出力</button>
+</div>
+<div class="bar">
+  <button id="t-hand">移動</button>
+  <button id="t-cal">①校正(2点)</button>
+  <button id="t-pen" class="on">②ペン</button>
+  <button id="t-erase">消しゴム</button>
+  <button id="undo">1本戻す</button>
+  <button id="clear">全消去(このページ)</button>
+  <span class="sep"></span>
+  <button id="zo">−</button><button id="zi">＋</button><button id="fit">全体</button>
+  <button id="prev">◀</button><span id="pg" style="min-width:52px;text-align:center">0/0</span><button id="next">▶</button>
+  <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input id="penonly" type="checkbox">Pencil優先(指で描かない)</label>
+  <span id="status"></span>
+</div>
+<div id="view">
+  <div id="calp">
+    <span>2点間の実寸(m)</span>
+    <input id="calv" type="number" step="0.001" min="0" inputmode="decimal" placeholder="例 5.000" style="width:120px">
+    <button id="calok" class="pri">設定</button><button id="calng">やり直す</button>
+  </div>
+  <div id="stage" style="display:none"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
+  <div id="empty">PDFの平面図を開いてください。<br>①校正で寸法が分かる2点をタップして実寸(m)を入力<br>②ペンでひび割れをなぞると長さと総計が出ます。</div>
+</div>
+<div id="tot">
+  <span><small>全ページ総計</small> <span class="big" id="tall">0.00</span> m</span>
+  <span><small>このページ</small> <b id="tpg">0.00</b> m</span>
+  <span><small>本数</small> <b id="tn">0</b></span>
+  <span id="warn" style="color:#b3261e;font-size:13px"></span>
+</div>
+<div id="modal"><div class="box"><div style="display:flex;justify-content:space-between;align-items:center"><b>保存済みの現場</b><button id="mclose">閉じる</button></div><div id="mlist"></div></div></div>
+
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+const $=id=>document.getElementById(id);
+const S={bytes:null,pdf:null,pages:[],cur:0,zoom:1,tool:'pen',cal:[],cur_s:null,tok:0,dirty:false};
+const cv=$('cv'),ov=$('ov'),view=$('view'),stage=$('stage');
+const DPR=Math.min(window.devicePixelRatio||1,2);
+
+/* ---------- 計算 ---------- */
+const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const plen=s=>{let t=0;for(let i=1;i<s.length;i++)t+=dist(s[i-1],s[i]);return t};
+const mpu=pg=>pg.cal?pg.cal.m/dist(pg.cal.a,pg.cal.b):null;
+const sLen=(pg,s)=>{const k=mpu(pg);return k?plen(s)*k:null};
+const pgTotal=pg=>pg.strokes.reduce((t,s)=>t+(sLen(pg,s)||0),0);
+function smooth(p){if(p.length<4)return p;const o=[p[0]];for(let i=1;i<p.length-1;i++)o.push([(p[i-1][0]+p[i][0]+p[i+1][0])/3,(p[i-1][1]+p[i][1]+p[i+1][1])/3]);o.push(p[p.length-1]);return o}
+
+/* ---------- 描画 ---------- */
+function paint(ctx,pg,k,scaleFont){
+  const f=scaleFont||1;
+  if(pg.cal){
+    ctx.strokeStyle='#1769e0';ctx.fillStyle='#1769e0';ctx.lineWidth=2*f;ctx.setLineDash([6*f,4*f]);
+    ctx.beginPath();ctx.moveTo(pg.cal.a[0]*k,pg.cal.a[1]*k);ctx.lineTo(pg.cal.b[0]*k,pg.cal.b[1]*k);ctx.stroke();ctx.setLineDash([]);
+    [pg.cal.a,pg.cal.b].forEach(p=>{ctx.beginPath();ctx.arc(p[0]*k,p[1]*k,5*f,0,7);ctx.fill()});
+  }
+  S.cal.forEach(p=>{ctx.fillStyle='#1769e0';ctx.beginPath();ctx.arc(p[0]*k,p[1]*k,6*f,0,7);ctx.fill()});
+  ctx.lineCap='round';ctx.lineJoin='round';
+  pg.strokes.forEach((s,i)=>{
+    ctx.strokeStyle='#e5322d';ctx.lineWidth=2.6*f;ctx.beginPath();
+    s.forEach((p,j)=>j?ctx.lineTo(p[0]*k,p[1]*k):ctx.moveTo(p[0]*k,p[1]*k));ctx.stroke();
+    const l=sLen(pg,s),m=s[Math.floor(s.length/2)];
+    const t=(i+1)+': '+(l==null?'未校正':l.toFixed(2)+'m');
+    ctx.font=`bold ${12*f}px sans-serif`;const w=ctx.measureText(t).width;
+    ctx.fillStyle='rgba(255,255,255,.88)';ctx.fillRect(m[0]*k+6*f,m[1]*k-16*f,w+8*f,17*f);
+    ctx.fillStyle='#b3140f';ctx.fillText(t,m[0]*k+10*f,m[1]*k-3*f);
+  });
+}
+function redraw(){
+  if(!S.pdf)return;const pg=S.pages[S.cur];
+  const ctx=ov.getContext('2d');ctx.clearRect(0,0,ov.width,ov.height);
+  paint(ctx,pg,S.zoom*DPR,DPR);
+  if(S.cur_s){const ctx2=ctx;ctx2.strokeStyle='#e5322d';ctx2.lineWidth=2.6*DPR;ctx2.lineCap='round';ctx2.beginPath();
+    S.cur_s.forEach((p,j)=>j?ctx2.lineTo(p[0]*S.zoom*DPR,p[1]*S.zoom*DPR):ctx2.moveTo(p[0]*S.zoom*DPR,p[1]*S.zoom*DPR));ctx2.stroke();}
+  totals();
+}
+function totals(){
+  if(!S.pdf)return;const pg=S.pages[S.cur];
+  $('tall').textContent=S.pages.reduce((t,p)=>t+pgTotal(p),0).toFixed(2);
+  $('tpg').textContent=pgTotal(pg).toFixed(2);
+  $('tn').textContent=S.pages.reduce((t,p)=>t+p.strokes.length,0);
+  const un=S.pages.filter(p=>p.strokes.length&&!p.cal).length;
+  $('warn').textContent=!pg.cal?'このページは未校正です(①校正)':(un?`未校正のページが${un}枚あります`:'');
+  $('status').innerHTML=pg.cal?`校正済: 2点=<b>${pg.cal.m}m</b>`:'未校正';
+  $('pg').textContent=(S.cur+1)+'/'+S.pages.length;
+}
+async function render(){
+  const my=++S.tok;const page=await S.pdf.getPage(S.cur+1);const pg=S.pages[S.cur];
+  const vp=page.getViewport({scale:S.zoom*DPR});
+  if(my!==S.tok)return;
+  const c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;
+  await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+  if(my!==S.tok)return;
+  cv.width=ov.width=vp.width;cv.height=ov.height=vp.height;
+  cv.getContext('2d').drawImage(c,0,0);
+  const w=pg.w*S.zoom,h=pg.h*S.zoom;
+  cv.style.width=ov.style.width=w+'px';cv.style.height=ov.style.height=h+'px';
+  stage.style.width=w+'px';stage.style.height=h+'px';
+  redraw();
+}
+
+/* ---------- PDF読込 ---------- */
+async function openPdf(bytes,saved){
+  S.bytes=bytes;S.pdf=await pdfjsLib.getDocument({data:bytes.slice(0)}).promise;S.pages=[];
+  for(let i=1;i<=S.pdf.numPages;i++){
+    const v=(await S.pdf.getPage(i)).getViewport({scale:1});
+    const sp=saved&&saved[i-1]||{};
+    S.pages.push({w:v.width,h:v.height,cal:sp.cal||null,strokes:sp.strokes||[]});
+  }
+  S.cur=0;S.cal=[];$('empty').style.display='none';stage.style.display='block';
+  fit();
+}
+function fit(){
+  if(!S.pdf)return;const pg=S.pages[S.cur];
+  S.zoom=Math.max(.2,Math.min((view.clientWidth-24)/pg.w,(view.clientHeight-24)/pg.h*1.0)*(pg.w>pg.h?1:1));
+  render();
+}
+function setZoom(z){const cx=view.scrollLeft+view.clientWidth/2,cy=view.scrollTop+view.clientHeight/2,o=S.zoom;
+  S.zoom=Math.max(.15,Math.min(8,z));render().then(()=>{view.scrollLeft=cx/o*S.zoom-view.clientWidth/2;view.scrollTop=cy/o*S.zoom-view.clientHeight/2})}
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  try{await openPdf(new Uint8Array(await f.arrayBuffer()));if(!$('site').value)$('site').value=f.name.replace(/\.pdf$/i,'');}
+  catch(err){alert('PDFを読み込めませんでした: '+err.message)}e.target.value=''};
+
+/* ---------- ツール ---------- */
+function tool(t){S.tool=t;S.cal=[];S.cur_s=null;$('calp').style.display='none';
+  ['hand','cal','pen','erase'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
+  ov.style.touchAction=t==='hand'?'auto':'none';ov.style.cursor=t==='hand'?'grab':'crosshair';redraw()}
+['hand','cal','pen','erase'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
+ov.style.touchAction='none';
+const pos=e=>{const r=ov.getBoundingClientRect();return[(e.clientX-r.left)/S.zoom,(e.clientY-r.top)/S.zoom]};
+ov.addEventListener('pointerdown',e=>{
+  if(!S.pdf||S.tool==='hand')return;
+  if($('penonly').checked&&e.pointerType==='touch')return;
+  e.preventDefault();ov.setPointerCapture(e.pointerId);const p=pos(e),pg=S.pages[S.cur];
+  if(S.tool==='pen'){S.cur_s=[p]}
+  else if(S.tool==='cal'){
+    if(S.cal.length>=2)S.cal=[];S.cal.push(p);
+    if(S.cal.length===2){$('calp').style.display='flex';$('calv').value='';setTimeout(()=>$('calv').focus(),50)}
+    redraw();
+  }else if(S.tool==='erase'){
+    let best=-1,bd=14/S.zoom;
+    pg.strokes.forEach((s,i)=>s.forEach(q=>{const d=dist(q,p);if(d<bd){bd=d;best=i}}));
+    if(best>=0){pg.strokes.splice(best,1);changed();redraw()}
+  }
+});
+ov.addEventListener('pointermove',e=>{
+  if(!S.cur_s)return;e.preventDefault();
+  const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
+  evs.forEach(ev=>{const p=pos(ev),l=S.cur_s[S.cur_s.length-1];if(dist(p,l)*S.zoom>=2)S.cur_s.push(p)});
+  redraw();
+});
+function endStroke(){
+  if(!S.cur_s)return;const s=S.cur_s;S.cur_s=null;
+  if(s.length>=2){S.pages[S.cur].strokes.push(smooth(s));changed()}
+  redraw();
+}
+ov.addEventListener('pointerup',endStroke);ov.addEventListener('pointercancel',endStroke);
+$('calok').onclick=()=>{
+  const m=parseFloat($('calv').value);if(!(m>0)){alert('0より大きい距離(m)を入力してください');return}
+  S.pages[S.cur].cal={a:S.cal[0],b:S.cal[1],m};S.cal=[];$('calp').style.display='none';changed();redraw();tool('pen')};
+$('calng').onclick=()=>{S.cal=[];$('calp').style.display='none';redraw()};
+$('undo').onclick=()=>{if(!S.pdf)return;S.pages[S.cur].strokes.pop();changed();redraw()};
+$('clear').onclick=()=>{if(S.pdf&&confirm('このページのひび割れ線をすべて消しますか?')){S.pages[S.cur].strokes=[];changed();redraw()}};
+$('zi').onclick=()=>setZoom(S.zoom*1.25);$('zo').onclick=()=>setZoom(S.zoom/1.25);$('fit').onclick=fit;
+$('prev').onclick=()=>{if(S.pdf&&S.cur>0){S.cur--;S.cal=[];render()}};
+$('next').onclick=()=>{if(S.pdf&&S.cur<S.pages.length-1){S.cur++;S.cal=[];render()}};
+view.addEventListener('wheel',e=>{if(e.ctrlKey&&S.pdf){e.preventDefault();setZoom(S.zoom*(e.deltaY<0?1.1:1/1.1))}},{passive:false});
+window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='z'){$('undo').click()}});
+window.addEventListener('beforeunload',e=>{if(S.dirty){e.preventDefault();e.returnValue=''}});
+
+/* ---------- 保存(IndexedDB・現場ごと) ---------- */
+let db;
+const dbp=new Promise((res,rej)=>{try{const r=indexedDB.open('crack-length',1);r.onupgradeneeded=()=>r.result.createObjectStore('sites',{keyPath:'name'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}catch(e){rej(e)}});
+const tx=async(mode,fn)=>{const d=await dbp;return new Promise((res,rej)=>{const t=d.transaction('sites',mode),r=fn(t.objectStore('sites'));t.oncomplete=()=>res(r.result);t.onerror=()=>rej(t.error)})};
+let timer;
+function changed(){S.dirty=true;clearTimeout(timer);if($('site').value.trim()&&S.pdf)timer=setTimeout(()=>save(true),2000)}
+async function save(quiet){
+  const name=$('site').value.trim();
+  if(!S.pdf){alert('先にPDFを開いてください');return}
+  if(!name){alert('現場名を入力してください');$('site').focus();return}
+  try{await tx('readwrite',s=>s.put({name,bytes:S.bytes,pages:S.pages.map(p=>({cal:p.cal,strokes:p.strokes})),updated:Date.now()}));
+    S.dirty=false;if(!quiet)flash('「'+name+'」を保存しました');}
+  catch(e){alert('保存に失敗しました: '+(e&&e.message||e))}
+}
+function flash(t){const s=$('status');s.textContent=t;setTimeout(totals,2000)}
+$('save').onclick=()=>save(false);
+$('list').onclick=async()=>{
+  let all=[];try{all=await tx('readonly',s=>s.getAll())}catch(e){alert('保存データを読み込めません');return}
+  const box=$('mlist');box.innerHTML=all.length?'':'<p>保存済みの現場はありません。</p>';
+  all.sort((a,b)=>b.updated-a.updated).forEach(r=>{
+    const tot=r.pages.reduce((t,p)=>t+(p.cal?p.strokes.reduce((u,s)=>u+plen(s)*p.cal.m/dist(p.cal.a,p.cal.b),0):0),0);
+    const d=document.createElement('div');d.className='row';
+    d.innerHTML=`<div class="n">${esc(r.name)}<small>${new Date(r.updated).toLocaleString('ja-JP')} / 総計 ${tot.toFixed(2)} m</small></div>`;
+    const o=document.createElement('button');o.textContent='開く';o.onclick=async()=>{
+      if(S.dirty&&!confirm('保存していない変更があります。破棄して開きますか?'))return;
+      $('modal').style.display='none';await openPdf(r.bytes,r.pages);$('site').value=r.name;S.dirty=false;tool('pen')};
+    const x=document.createElement('button');x.textContent='削除';x.style.background='#b3261e';x.onclick=async()=>{
+      if(confirm('「'+r.name+'」を削除しますか?')){await tx('readwrite',s=>s.delete(r.name));d.remove()}};
+    d.append(o,x);box.append(d)});
+  $('modal').style.display='flex'};
+$('mclose').onclick=()=>$('modal').style.display='none';
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- PDF出力 ---------- */
+$('export').onclick=async()=>{
+  if(!S.pdf){alert('先にPDFを開いてください');return}
+  const b=$('export');b.disabled=true;const old=b.textContent;
+  try{
+    const {jsPDF}=window.jspdf,K=2;let doc=null;
+    for(let i=0;i<S.pages.length;i++){
+      b.textContent=`作成中 ${i+1}/${S.pages.length}`;
+      const pg=S.pages[i],page=await S.pdf.getPage(i+1),vp=page.getViewport({scale:K});
+      const c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;const x=c.getContext('2d');
+      x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+      await page.render({canvasContext:x,viewport:vp}).promise;
+      S.cal=[];paint(x,pg,K,K*0.8);
+      const o=pg.w>pg.h?'l':'p',fmt=[pg.w,pg.h];
+      if(!doc)doc=new jsPDF({orientation:o,unit:'pt',format:fmt,compress:true});else doc.addPage(fmt,o);
+      doc.addImage(c.toDataURL('image/jpeg',.9),'JPEG',0,0,pg.w,pg.h);
+    }
+    // 集計ページ
+    const W=1240,H=1754,c=document.createElement('canvas');c.width=W;c.height=H;const x=c.getContext('2d');
+    x.fillStyle='#fff';x.fillRect(0,0,W,H);x.fillStyle='#222';x.textBaseline='top';
+    const F='"Hiragino Sans","Yu Gothic",Meiryo,sans-serif';
+    x.font=`bold 44px ${F}`;x.fillText('ひび割れ長さ集計',70,70);
+    x.font=`28px ${F}`;x.fillText('現場名: '+($('site').value||'(未入力)'),70,150);
+    x.fillText('作成日: '+new Date().toLocaleDateString('ja-JP'),70,195);
+    const all=S.pages.reduce((t,p)=>t+pgTotal(p),0),n=S.pages.reduce((t,p)=>t+p.strokes.length,0);
+    x.fillStyle='#e5322d';x.font=`bold 60px ${F}`;x.fillText(`総計 ${all.toFixed(2)} m`,70,260);
+    x.fillStyle='#222';x.font=`28px ${F}`;x.fillText(`本数 ${n}本`,70,345);
+    let y=410;x.font=`26px ${F}`;
+    S.pages.forEach((pg,i)=>{
+      if(y>H-90)return;
+      x.font=`bold 28px ${F}`;x.fillText(`ページ${i+1}  ${pg.cal?pgTotal(pg).toFixed(2)+' m':'未校正'}  (${pg.strokes.length}本${pg.cal?' / 基準2点='+pg.cal.m+'m':''})`,70,y);y+=44;
+      x.font=`24px ${F}`;
+      pg.strokes.forEach((s,j)=>{if(y>H-60)return;const l=sLen(pg,s);x.fillText(`  No.${j+1}  ${l==null?'未校正':l.toFixed(2)+' m'}`,90,y);y+=34});
+      y+=16;
+    });
+    doc.addPage('a4','p');doc.addImage(c.toDataURL('image/jpeg',.92),'JPEG',0,0,doc.internal.pageSize.getWidth(),doc.internal.pageSize.getHeight());
+    doc.save(($('site').value||'ひび割れ長さ')+'_ひび割れ長さ.pdf');
+  }catch(e){alert('PDF出力に失敗しました: '+(e&&e.message||e))}
+  b.disabled=false;b.textContent=old;redraw();
+};
+tool('pen');
+</script>
+</body>
+</html>
