@@ -31,8 +31,8 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
 #tot{background:#fff;border-top:3px solid var(--line);padding:6px 12px;display:flex;flex-wrap:wrap;gap:4px 22px;align-items:baseline}
 #tot .big{font-size:15px;font-weight:700;color:var(--line);font-variant-numeric:tabular-nums}
 #tot small{font-size:13px;color:#555}
-#calp,#txp{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#fff;border:2px solid var(--cal);border-radius:10px;padding:10px;display:none;gap:8px;align-items:center;z-index:5;box-shadow:0 4px 16px #0005;flex-wrap:wrap;max-width:94%}
-#txp{border-color:var(--on)}
+#calp,#txp,#elp{position:absolute;left:50%;top:10px;transform:translateX(-50%);background:#fff;border:2px solid var(--cal);border-radius:10px;padding:10px;display:none;gap:8px;align-items:center;z-index:5;box-shadow:0 4px 16px #0005;flex-wrap:wrap;max-width:94%}
+#txp,#elp{border-color:var(--on)}
 #modal{position:fixed;inset:0;background:#0008;display:none;align-items:center;justify-content:center;z-index:9}
 #modal .box{background:#fff;border-radius:10px;padding:14px;width:min(480px,92vw);max-height:80vh;overflow:auto}
 .row{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #ddd}
@@ -52,7 +52,10 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
   <button id="t-cal">①校正(2点)</button>
   <button id="t-pen" class="on">②ペン</button>
   <button id="t-erase">消しゴム</button>
+  <button id="t-meas">測定</button>
   <button id="t-text">文字</button>
+  <button id="t-ell">○楕円</button>
+  <label style="font-size:13px;display:flex;align-items:center;gap:4px">線色<input id="col" type="color" value="#e5322d" style="width:44px;height:44px;border:0;padding:0;background:none"></label>
   <button id="undo">1本戻す</button>
   <button id="clear">全消去(このページ)</button>
   <span class="sep"></span>
@@ -73,6 +76,12 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
     <button id="txdel">削除</button>
     <span style="font-size:12px;color:#555;width:100%">画面をタップで位置指定→配置。文字をタップで選択→ペンでドラッグ移動・スライダーで拡大縮小</span>
   </div>
+  <div id="elp">
+    <input id="elv" type="text" placeholder="楕円内の文字(任意)" style="width:190px">
+    <span style="font-size:13px">文字</span><input id="els" type="range" min="6" max="120" value="16" style="width:100px">
+    <button id="elfit">枠を文字に合わせる</button><button id="eldel">削除</button>
+    <span style="font-size:12px;color:#555;width:100%">ペンでドラッグして楕円を描く(タップで標準サイズ)。選択中は■をドラッグで伸縮・本体で移動・文字部分で文字位置を変更。文字を入れると枠が自動で合います</span>
+  </div>
   <div id="stage" style="display:none"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
   <div id="empty">PDFの平面図を開いてください。<br>①校正で寸法が分かる2点をタップして実寸(m)を入力<br>②ペン(Apple Pencil)でひび割れをなぞると長さと総計が出ます。<br>指は移動(ドラッグ)とピンチ拡大縮小専用です。文字は「文字」ツールで挿入できます。</div>
 </div>
@@ -87,13 +96,14 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
 <script>
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
 const $=id=>document.getElementById(id);
-const S={sel:-1,tpos:null,bytes:null,pdf:null,pages:[],cur:0,zoom:1,tool:'pen',cal:[],cur_s:null,tok:0,dirty:false};
+const S={esel:-1,hv:null,ghost:null,col:'#e5322d',sel:-1,tpos:null,bytes:null,pdf:null,pages:[],cur:0,zoom:1,tool:'pen',cal:[],cur_s:null,tok:0,dirty:false};
 const cv=$('cv'),ov=$('ov'),view=$('view'),stage=$('stage');
 const DPR=Math.min(window.devicePixelRatio||1,2);
 
 /* ---------- 計算 ---------- */
 const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
-const plen=s=>{let t=0;for(let i=1;i<s.length;i++)t+=dist(s[i-1],s[i]);return t};
+const P=s=>s.p||s;
+const plen=s=>{const q=P(s);let t=0;for(let i=1;i<q.length;i++)t+=dist(q[i-1],q[i]);return t};
 const mpu=pg=>pg.cal?pg.cal.m/dist(pg.cal.a,pg.cal.b):null;
 const sLen=(pg,s)=>{const k=mpu(pg);return k?plen(s)*k:null};
 const pgTotal=pg=>pg.strokes.reduce((t,s)=>t+(sLen(pg,s)||0),0);
@@ -104,20 +114,39 @@ const FONT='"Hiragino Sans","Yu Gothic",Meiryo,sans-serif';
 const tlines=t=>String(t.str).split('\n');
 function tbox(t){const c=tbox.c||(tbox.c=document.createElement('canvas').getContext('2d'));c.font=`${t.s}px ${FONT}`;const L=tlines(t);return{w:Math.max(...L.map(l=>c.measureText(l).width)),h:L.length*t.s*1.25}}
 function hitText(p){const T=S.pages[S.cur].texts,m=6/S.zoom;for(let i=T.length-1;i>=0;i--){const b=tbox(T[i]);if(p[0]>=T[i].x-m&&p[0]<=T[i].x+b.w+m&&p[1]>=T[i].y-m&&p[1]<=T[i].y+b.h+m)return i}return -1}
-function paint(ctx,pg,k,f,sel,tpos){
-  ctx.lineCap='round';ctx.lineJoin='round';
-  pg.strokes.forEach(s=>{
-    ctx.strokeStyle='#e5322d';ctx.lineWidth=2.6*f;ctx.beginPath();
-    s.forEach((p,j)=>j?ctx.lineTo(p[0]*k,p[1]*k):ctx.moveTo(p[0]*k,p[1]*k));ctx.stroke();
-  });
-  if(S.cal.length){ctx.strokeStyle=ctx.fillStyle='#1769e0';ctx.lineWidth=2*f;
-    if(S.cal.length===2){ctx.beginPath();ctx.moveTo(S.cal[0][0]*k,S.cal[0][1]*k);ctx.lineTo(S.cal[1][0]*k,S.cal[1][1]*k);ctx.stroke()}
-    S.cal.forEach(p=>{ctx.beginPath();ctx.arc(p[0]*k,p[1]*k,6*f,0,7);ctx.fill()})}
-  (pg.texts||[]).forEach((t,i)=>{
-    ctx.font=`${t.s*k}px ${FONT}`;ctx.textBaseline='top';
-    tlines(t).forEach((l,j)=>{const y=(t.y+j*t.s*1.25)*k;ctx.lineWidth=Math.max(2,t.s*k*.14);ctx.strokeStyle='#fff';ctx.strokeText(l,t.x*k,y);ctx.fillStyle='#111';ctx.fillText(l,t.x*k,y)});
-    if(sel===i){const b=tbox(t);ctx.strokeStyle='#1769e0';ctx.lineWidth=1.5*f;ctx.setLineDash([5*f,4*f]);ctx.strokeRect((t.x-2)*k,(t.y-2)*k,(b.w+4)*k,(b.h+4)*k);ctx.setLineDash([])}});
-  if(tpos){ctx.strokeStyle='#1769e0';ctx.lineWidth=2*f;ctx.beginPath();ctx.moveTo(tpos[0]*k-9*f,tpos[1]*k);ctx.lineTo(tpos[0]*k+9*f,tpos[1]*k);ctx.moveTo(tpos[0]*k,tpos[1]*k-9*f);ctx.lineTo(tpos[0]*k,tpos[1]*k+9*f);ctx.stroke()}
+const dseg=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy;let t=l?((p[0]-a[0])*dx+(p[1]-a[1])*dy)/l:0;t=Math.max(0,Math.min(1,t));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)};
+function lbl(ctx,t,x,y,f,col){ctx.font=`bold ${13*f}px ${FONT}`;ctx.textAlign='left';ctx.textBaseline='top';const w=ctx.measureText(t).width;ctx.fillStyle='rgba(255,255,255,.9)';ctx.fillRect(x,y,w+8*f,18*f);ctx.fillStyle=col;ctx.fillText(t,x+4*f,y+2.5*f)}
+function drawTxt(ctx,str,sz,x,y,k,center){
+  const L=String(str).split('\n'),lh=sz*1.25,top=center?y-L.length*lh/2:y;
+  ctx.font=`${sz*k}px ${FONT}`;ctx.textBaseline='top';ctx.textAlign=center?'center':'left';ctx.lineJoin='round';
+  L.forEach((l,j)=>{const yy=(top+j*lh)*k;ctx.lineWidth=Math.max(2,sz*k*.14);ctx.strokeStyle='#fff';ctx.strokeText(l,x*k,yy);ctx.fillStyle='#111';ctx.fillText(l,x*k,yy)});
+  ctx.textAlign='left'}
+function mline(ctx,a,b,k,f,kk,col){
+  col=col||'#0a8a4a';ctx.strokeStyle=ctx.fillStyle=col;ctx.lineWidth=2*f;ctx.beginPath();ctx.moveTo(a[0]*k,a[1]*k);ctx.lineTo(b[0]*k,b[1]*k);ctx.stroke();
+  [a,b].forEach(q=>{ctx.beginPath();ctx.arc(q[0]*k,q[1]*k,4*f,0,7);ctx.fill()});
+  lbl(ctx,kk?(dist(a,b)*kk).toFixed(2)+' m':'未校正',(a[0]+b[0])/2*k+6*f,(a[1]+b[1])/2*k-22*f,f,col)}
+function paint(ctx,pg,k,f,ui){
+  ctx.lineCap='round';ctx.lineJoin='round';ctx.setLineDash([]);
+  pg.strokes.forEach(s=>{const q=P(s);ctx.strokeStyle=s.c||'#e5322d';ctx.lineWidth=2.6*f;ctx.beginPath();
+    q.forEach((p,j)=>j?ctx.lineTo(p[0]*k,p[1]*k):ctx.moveTo(p[0]*k,p[1]*k));ctx.stroke()});
+  (pg.ells||[]).forEach((e,i)=>{ctx.strokeStyle=e.c||'#e5322d';ctx.lineWidth=2.4*f;ctx.beginPath();ctx.ellipse(e.x*k,e.y*k,e.rx*k,e.ry*k,0,0,7);ctx.stroke();
+    if(e.str)drawTxt(ctx,e.str,e.s,e.x+(e.tx||0),e.y+(e.ty||0),k,true);
+    if(ui&&ui.esel===i){ctx.fillStyle='#1769e0';[[e.x+e.rx,e.y],[e.x,e.y+e.ry],[e.x-e.rx,e.y],[e.x,e.y-e.ry]].forEach(h=>ctx.fillRect(h[0]*k-6*f,h[1]*k-6*f,12*f,12*f))}});
+  const kk=mpu(pg);(pg.meas||[]).forEach(m=>mline(ctx,m.a,m.b,k,f,kk));
+  (pg.texts||[]).forEach((t,i)=>{drawTxt(ctx,t.str,t.s,t.x,t.y,k,false);
+    if(ui&&ui.sel===i){const b=tbox(t);ctx.strokeStyle='#1769e0';ctx.lineWidth=1.5*f;ctx.setLineDash([5*f,4*f]);ctx.strokeRect((t.x-2)*k,(t.y-2)*k,(b.w+4)*k,(b.h+4)*k);ctx.setLineDash([])}});
+  if(!ui)return;
+  if(ui.tpos){const t=ui.tpos;ctx.strokeStyle='#1769e0';ctx.lineWidth=2*f;ctx.beginPath();ctx.moveTo(t[0]*k-9*f,t[1]*k);ctx.lineTo(t[0]*k+9*f,t[1]*k);ctx.moveTo(t[0]*k,t[1]*k-9*f);ctx.lineTo(t[0]*k,t[1]*k+9*f);ctx.stroke()}
+  if(ui.ghost){const g=ui.ghost;ctx.strokeStyle='#1769e0';ctx.lineWidth=2*f;ctx.setLineDash([6*f,4*f]);ctx.beginPath();ctx.ellipse(g.x*k,g.y*k,Math.max(1,g.rx*k),Math.max(1,g.ry*k),0,0,7);ctx.stroke();ctx.setLineDash([])}
+  const g=ui.hv,col=S.tool==='meas'?'#0a8a4a':'#1769e0';
+  if(S.cal.length){
+    const e2=S.cal.length===2?S.cal[1]:(g&&g.p);
+    ctx.strokeStyle=ctx.fillStyle=col;ctx.lineWidth=2*f;
+    if(e2){ctx.setLineDash([7*f,5*f]);ctx.beginPath();ctx.moveTo(S.cal[0][0]*k,S.cal[0][1]*k);ctx.lineTo(e2[0]*k,e2[1]*k);ctx.stroke();ctx.setLineDash([]);
+      if(S.tool==='meas'&&kk)lbl(ctx,(dist(S.cal[0],e2)*kk).toFixed(2)+' m',(S.cal[0][0]+e2[0])/2*k+6*f,(S.cal[0][1]+e2[1])/2*k-22*f,f,col)}
+    S.cal.forEach(q=>{ctx.beginPath();ctx.arc(q[0]*k,q[1]*k,6*f,0,7);ctx.fill()})}
+  if(g){const x=g.p[0]*k,y=g.p[1]*k,L=26*f;ctx.strokeStyle=col;ctx.lineWidth=1.6*f;ctx.beginPath();ctx.moveTo(x-L,y);ctx.lineTo(x+L,y);ctx.moveTo(x,y-L);ctx.lineTo(x,y+L);ctx.stroke();
+    if(g.snap){ctx.strokeStyle='#f2a900';ctx.lineWidth=2.4*f;ctx.beginPath();ctx.arc(x,y,10*f,0,7);ctx.stroke()}}
 }
 /* 表示範囲だけをキャンバスに描く(拡大してもボケず・消えない) */
 let WC=null,st=0,raf=0,dragT=null,dragId=null;
@@ -134,8 +163,8 @@ function drawOv(){
   if(ov.width!==W)ov.width=W;if(ov.height!==H)ov.height=H;
   const ctx=ov.getContext('2d');ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,W,H);ctx.translate(-w.x0*DPR,-w.y0*DPR);
   const k=S.zoom*DPR,txt=S.tool==='text';
-  paint(ctx,pg,k,DPR,txt?S.sel:-1,txt?S.tpos:null);
-  if(S.cur_s){ctx.strokeStyle='#e5322d';ctx.lineWidth=2.6*DPR;ctx.lineCap='round';ctx.beginPath();
+  paint(ctx,pg,k,DPR,{sel:txt?S.sel:-1,tpos:txt?S.tpos:null,esel:S.tool==='ell'?S.esel:-1,hv:(S.tool==='cal'||S.tool==='meas')?S.hv:null,ghost:S.ghost});
+  if(S.cur_s){ctx.strokeStyle=S.col;ctx.lineWidth=2.6*DPR;ctx.lineCap='round';ctx.beginPath();
     S.cur_s.forEach((p,j)=>j?ctx.lineTo(p[0]*k,p[1]*k):ctx.moveTo(p[0]*k,p[1]*k));ctx.stroke()}
 }
 function redraw(){drawOv();totals()}
@@ -161,7 +190,7 @@ async function renderPdf(){
   const c=document.createElement('canvas');c.width=W;c.height=H;
   await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
   if(my!==S.tok)return;
-  cv.width=W;cv.height=H;cv.getContext('2d').drawImage(c,0,0);WC=w;placeCv();
+  cv.width=W;cv.height=H;cv.getContext('2d',{willReadFrequently:true}).drawImage(c,0,0);WC=w;placeCv();
 }
 function render(){cssSize();WC=null;cv.style.visibility='hidden';view.scrollLeft=view.scrollTop=0;redraw();renderPdf()}
 view.addEventListener('scroll',()=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;drawOv();sched()})});
@@ -173,7 +202,7 @@ async function openPdf(bytes,saved){
   for(let i=1;i<=S.pdf.numPages;i++){
     const v=(await S.pdf.getPage(i)).getViewport({scale:1});
     const sp=saved&&saved[i-1]||{};
-    S.pages.push({w:v.width,h:v.height,cal:sp.cal||null,strokes:sp.strokes||[],texts:sp.texts||[]});
+    S.pages.push({w:v.width,h:v.height,cal:sp.cal||null,strokes:(sp.strokes||[]).map(t=>Array.isArray(t)?{p:t,c:'#e5322d'}:t),texts:sp.texts||[],ells:sp.ells||[],meas:sp.meas||[]});
   }
   S.cur=0;S.cal=[];$('empty').style.display='none';stage.style.display='block';
   fit();
@@ -195,10 +224,11 @@ $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
   catch(err){alert('PDFを読み込めませんでした: '+err.message)}e.target.value=''};
 
 /* ---------- ツール ---------- */
-function tool(t){S.tool=t;S.cal=[];S.cur_s=null;S.sel=-1;S.tpos=null;dragT=null;$('calp').style.display='none';$('txp').style.display=t==='text'?'flex':'none';syncTx();
-  ['hand','cal','pen','erase','text'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
+function tool(t){S.tool=t;S.cal=[];S.cur_s=null;S.sel=-1;S.esel=-1;S.tpos=null;S.hv=null;S.ghost=null;dragT=null;$('calp').style.display='none';
+  $('txp').style.display=t==='text'?'flex':'none';$('elp').style.display=t==='ell'?'flex':'none';syncTx();syncEl();
+  ['hand','cal','meas','pen','erase','text','ell'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
   view.style.cursor=t==='hand'?'grab':'crosshair';redraw()}
-['hand','cal','pen','erase','text'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
+['hand','cal','meas','pen','erase','text','ell'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
 const pos=e=>{const r=stage.getBoundingClientRect();return[(e.clientX-r.left)/S.zoom,(e.clientY-r.top)/S.zoom]};
 const inOv=(x,y)=>{const r=stage.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom};
 const T=new Map();let G=null,tap=null,penId=null;
@@ -212,23 +242,82 @@ function moveG(){const p=[...T.values()],c=cen();let nz=S.zoom;
   if(nz!==S.zoom){S.zoom=nz;cssSize()}
   const r=stage.getBoundingClientRect();view.scrollLeft+=r.left+G.ux*S.zoom-c[0];view.scrollTop+=r.top+G.uy*S.zoom-c[1];
   drawOv();placeCv()}
+/* 交点吸着: 図面の線が交わる点・角を探す */
+function snapAt(p){
+  if(!WC||WC.z!==S.zoom)return null;
+  const R=Math.round(18*DPR),ext=Math.round(14*DPR),cx=Math.round((p[0]*S.zoom-WC.x0)*DPR),cy=Math.round((p[1]*S.zoom-WC.y0)*DPR);
+  const M=R+ext,W=2*M+1,x0=cx-M,y0=cy-M;
+  if(x0<0||y0<0||x0+W>cv.width||y0+W>cv.height)return null;
+  let d;try{d=cv.getContext('2d',{willReadFrequently:true}).getImageData(x0,y0,W,W).data}catch(e){return null}
+  const dk=(x,y)=>{const i=(y*W+x)*4;return d[i+3]>0&&(d[i]*.3+d[i+1]*.59+d[i+2]*.11)<165};
+  const run=(x,y,dx,dy)=>{let n=0;while(n<ext&&dk(x+dx*(n+1),y+dy*(n+1)))n++;return n};
+  const c=[];
+  for(let y=ext;y<=ext+2*R;y++)for(let x=ext;x<=ext+2*R;x++){
+    const ox=x-M,oy=y-M;if(ox*ox+oy*oy>R*R||!dk(x,y))continue;
+    const h=run(x,y,-1,0)+run(x,y,1,0),v=run(x,y,0,-1)+run(x,y,0,1);
+    if(h>=ext*.9&&v>=ext*.9)c.push([x,y,ox*ox+oy*oy]);
+  }
+  if(!c.length)return null;
+  c.sort((a,b)=>a[2]-b[2]);const n=c[0],t=4*DPR;let sx=0,sy=0,m=0;
+  c.forEach(q=>{if(Math.hypot(q[0]-n[0],q[1]-n[1])<=t){sx+=q[0];sy+=q[1];m++}});
+  return[((x0+sx/m)/DPR+WC.x0)/S.zoom,((y0+sy/m)/DPR+WC.y0)/S.zoom];
+}
+const snapHv=p=>{const q=snapAt(p);return{p:q||p,snap:!!q}};
+function commitPt(p){
+  if(S.cal.length>=2){S.cal=[];$('calp').style.display='none'}
+  S.cal.push(p);
+  if(S.cal.length===2){
+    if(S.tool==='cal'){$('calp').style.display='flex';$('calv').value='';setTimeout(()=>$('calv').focus(),50)}
+    else{S.pages[S.cur].meas.push({a:S.cal[0],b:S.cal[1]});S.cal=[];changed()}
+  }
+  drawOv();
+}
+/* 文字 */
 function syncTx(){const pg=S.pdf&&S.pages[S.cur],t=pg&&S.sel>=0?pg.texts[S.sel]:null;
   if(t){$('txv').value=t.str;$('txs').value=t.s}$('txok').textContent=t?'更新':'配置'}
+/* 楕円 */
+const selE=()=>S.pdf&&S.esel>=0?S.pages[S.cur].ells[S.esel]:null;
+function syncEl(){const e=selE();if(e){$('elv').value=e.str||'';$('els').value=e.s}else{$('elv').value=''}}
+function fitEll(e){if(!e.str)return;const b=tbox({str:e.str,s:e.s}),pad=e.s*.35;e.rx=Math.max(8,b.w/2*1.4142+pad);e.ry=Math.max(6,b.h/2*1.4142+pad);e.tx=e.ty=0}
+function hitEll(p){const E=S.pages[S.cur].ells;for(let i=E.length-1;i>=0;i--){const e=E[i],dx=(p[0]-e.x)/e.rx,dy=(p[1]-e.y)/e.ry;if(dx*dx+dy*dy<=1.1)return i}return -1}
+function ellGrab(p){
+  const e=selE();if(!e)return null;const m=16/S.zoom;
+  const hs=[[e.x+e.rx,e.y],[e.x,e.y+e.ry],[e.x-e.rx,e.y],[e.x,e.y-e.ry]],hi=hs.findIndex(h=>dist(h,p)<m);
+  if(hi>=0)return{k:'eh',i:hi};
+  if(e.str){const b=tbox({str:e.str,s:e.s}),cx=e.x+(e.tx||0),cy=e.y+(e.ty||0);
+    if(Math.abs(p[0]-cx)<=b.w/2+m/2&&Math.abs(p[1]-cy)<=b.h/2+m/2)return{k:'et',dx:p[0]-cx,dy:p[1]-cy}}
+  const dx=(p[0]-e.x)/e.rx,dy=(p[1]-e.y)/e.ry;
+  if(dx*dx+dy*dy<=1.1)return{k:'em',dx:p[0]-e.x,dy:p[1]-e.y};
+  return null}
+function newEll(x,y,rx,ry){const pg=S.pages[S.cur];
+  pg.ells.push({x,y,rx:Math.max(rx,6),ry:Math.max(ry,6),c:S.col,str:'',s:+$('els').value,auto:true,tx:0,ty:0});S.esel=pg.ells.length-1;syncEl();changed()}
+$('elv').oninput=()=>{const e=selE();if(!e)return;e.str=$('elv').value;if(e.auto)fitEll(e);changed();drawOv()};
+$('els').oninput=()=>{const e=selE();if(!e)return;e.s=+$('els').value;if(e.auto)fitEll(e);changed();drawOv()};
+$('elfit').onclick=()=>{const e=selE();if(!e)return;e.auto=true;fitEll(e);changed();drawOv()};
+$('eldel').onclick=()=>{const e=selE();if(!e)return;S.pages[S.cur].ells.splice(S.esel,1);S.esel=-1;syncEl();changed();drawOv()};
+$('col').oninput=()=>{S.col=$('col').value;const e=selE();if(e){e.c=S.col;changed();drawOv()}};
 function act(p,isPen){
   const pg=S.pages[S.cur];
   if(S.tool==='pen'){if(isPen){S.cur_s=[p];drawOv()}}
-  else if(S.tool==='cal'){
-    if(S.cal.length>=2)S.cal=[];S.cal.push(p);
-    if(S.cal.length===2){$('calp').style.display='flex';$('calv').value='';setTimeout(()=>$('calv').focus(),50)}
-    drawOv();
-  }else if(S.tool==='erase'){
-    let best=-1,bd=14/S.zoom;
-    pg.strokes.forEach((s,i)=>s.forEach(q=>{const d=dist(q,p);if(d<bd){bd=d;best=i}}));
-    if(best>=0){pg.strokes.splice(best,1);changed();redraw()}
+  else if(S.tool==='cal'||S.tool==='meas'){S.hv=snapHv(p);commitPt(S.hv.p)}
+  else if(S.tool==='erase'){
+    let best=-1,bd=14/S.zoom,kind='s';
+    pg.strokes.forEach((s,i)=>P(s).forEach(q=>{const d=dist(q,p);if(d<bd){bd=d;best=i;kind='s'}}));
+    pg.meas.forEach((m,i)=>{const d=dseg(p,m.a,m.b);if(d<bd){bd=d;best=i;kind='m'}});
+    pg.ells.forEach((e,i)=>{const t=Math.atan2((p[1]-e.y)/e.ry,(p[0]-e.x)/e.rx),d=dist([e.x+e.rx*Math.cos(t),e.y+e.ry*Math.sin(t)],p);if(d<bd){bd=d;best=i;kind='e'}});
+    if(best>=0){(kind==='s'?pg.strokes:kind==='m'?pg.meas:pg.ells).splice(best,1);S.esel=-1;changed();redraw()}
   }else if(S.tool==='text'){
     const h=hitText(p);
-    if(h>=0){S.sel=h;S.tpos=null;syncTx();if(isPen){const t=pg.texts[h];dragT={dx:p[0]-t.x,dy:p[1]-t.y}}}
+    if(h>=0){S.sel=h;S.tpos=null;syncTx();if(isPen){const t=pg.texts[h];dragT={k:'t',dx:p[0]-t.x,dy:p[1]-t.y}}}
     else{S.sel=-1;S.tpos=p;syncTx()}
+    drawOv();
+  }else if(S.tool==='ell'){
+    const g=isPen?ellGrab(p):null;
+    if(g){dragT=g;return}
+    const h=hitEll(p);
+    if(h>=0){S.esel=h;syncEl();if(isPen){const e=pg.ells[h];dragT={k:'em',dx:p[0]-e.x,dy:p[1]-e.y}}}
+    else if(isPen)dragT={k:'en',a:p,b:p};
+    else newEll(p[0],p[1],40,24);
     drawOv();
   }
 }
@@ -241,47 +330,74 @@ $('txv').onkeydown=e=>{if(e.key==='Enter')$('txok').click()};
 $('txs').oninput=()=>{if(S.pdf&&S.sel>=0){S.pages[S.cur].texts[S.sel].s=+$('txs').value;changed();drawOv()}};
 $('txdel').onclick=()=>{if(S.pdf&&S.sel>=0){S.pages[S.cur].texts.splice(S.sel,1);S.sel=-1;$('txv').value='';syncTx();changed();drawOv()}};
 view.addEventListener('pointerdown',e=>{
-  if(!S.pdf||e.target.closest('#calp')||e.target.closest('#txp'))return;
-  if(e.pointerType==='touch'||S.tool==='hand'){  // 指=移動・ピンチ(選択中の文字は指でも移動可)
+  if(!S.pdf||e.target.closest('#calp')||e.target.closest('#txp')||e.target.closest('#elp'))return;
+  if(e.pointerType==='touch'||S.tool==='hand'){  // 指=移動・ピンチ(選択中の文字/楕円は指でも操作可)
     e.preventDefault();view.setPointerCapture(e.pointerId);
-    if(S.tool==='text'&&S.sel>=0&&e.pointerType==='touch'&&!T.size){
-      const p=pos(e),t=S.pages[S.cur].texts[S.sel];
-      if(hitText(p)===S.sel){dragT={dx:p[0]-t.x,dy:p[1]-t.y};dragId=e.pointerId;return}}
+    if(e.pointerType==='touch'&&!T.size){const p=pos(e);
+      if(S.tool==='text'&&S.sel>=0&&hitText(p)===S.sel){const t=S.pages[S.cur].texts[S.sel];dragT={k:'t',dx:p[0]-t.x,dy:p[1]-t.y};dragId=e.pointerId;return}
+      if(S.tool==='ell'){const g=ellGrab(p);if(g){dragT=g;dragId=e.pointerId;return}}}
     if(T.size)tap&&(tap.multi=true);else tap={x:e.clientX,y:e.clientY,t:Date.now(),moved:false,multi:false};
     T.set(e.pointerId,[e.clientX,e.clientY]);startG();return;
   }
   if(!inOv(e.clientX,e.clientY))return;       // ペン/マウス=描画
-  e.preventDefault();view.setPointerCapture(e.pointerId);penId=e.pointerId;act(pos(e),true);
-  if(dragT)dragId=e.pointerId;
+  e.preventDefault();view.setPointerCapture(e.pointerId);penId=e.pointerId;
+  if(S.tool==='cal'||S.tool==='meas'){S.hv=snapHv(pos(e));drawOv();return}
+  act(pos(e),true);if(dragT)dragId=e.pointerId;
 });
 view.addEventListener('pointermove',e=>{
-  if(dragT&&e.pointerId===dragId){e.preventDefault();const p=pos(e),t=S.pages[S.cur].texts[S.sel];t.x=p[0]-dragT.dx;t.y=p[1]-dragT.dy;drawOv();return}
+  if(dragT&&e.pointerId===dragId){e.preventDefault();const p=pos(e),d=dragT,pg=S.pages[S.cur];
+    if(d.k==='t'){const t=pg.texts[S.sel];t.x=p[0]-d.dx;t.y=p[1]-d.dy}
+    else if(d.k==='en'){d.b=p;S.ghost={x:(d.a[0]+p[0])/2,y:(d.a[1]+p[1])/2,rx:Math.abs(d.a[0]-p[0])/2,ry:Math.abs(d.a[1]-p[1])/2}}
+    else{const E=selE();if(E){
+      if(d.k==='em'){E.x=p[0]-d.dx;E.y=p[1]-d.dy}
+      else if(d.k==='et'){E.tx=p[0]-d.dx-E.x;E.ty=p[1]-d.dy-E.y}
+      else if(d.k==='eh'){if(d.i%2===0)E.rx=Math.max(6,Math.abs(p[0]-E.x));else E.ry=Math.max(6,Math.abs(p[1]-E.y));E.auto=false}}}
+    drawOv();return}
   if(T.has(e.pointerId)){e.preventDefault();T.set(e.pointerId,[e.clientX,e.clientY]);
     if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>8)tap.moved=true;moveG();return}
   if(S.cur_s&&e.pointerId===penId){e.preventDefault();
     const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
     evs.forEach(ev=>{const p=pos(ev),l=S.cur_s[S.cur_s.length-1];if(dist(p,l)*S.zoom>=2)S.cur_s.push(p)});
-    drawOv();}
+    drawOv();return}
+  if((S.tool==='cal'||S.tool==='meas')&&e.pointerType!=='touch'&&S.pdf){  // ホバー/ドラッグ中: 十字カーソルと吸着
+    if(penId==null||e.pointerId===penId){S.hv=snapHv(pos(e));drawOv()}}
 });
 function endStroke(){
   if(!S.cur_s)return;const s=S.cur_s;S.cur_s=null;
-  if(s.length>=2){S.pages[S.cur].strokes.push(smooth(s));changed()}
+  if(s.length>=2){S.pages[S.cur].strokes.push({p:smooth(s),c:S.col});changed()}
   redraw();
 }
 function up(e){
-  if(dragT&&e.pointerId===dragId){dragT=null;dragId=null;changed();return}
+  if(dragT&&e.pointerId===dragId){
+    const d=dragT;dragT=null;dragId=null;if(e.pointerId===penId)penId=null;
+    if(d.k==='en'){S.ghost=null;const a=d.a,b=d.b;
+      if(Math.abs(a[0]-b[0])*S.zoom<4&&Math.abs(a[1]-b[1])*S.zoom<4)newEll(a[0],a[1],40,24);
+      else newEll((a[0]+b[0])/2,(a[1]+b[1])/2,Math.abs(a[0]-b[0])/2,Math.abs(a[1]-b[1])/2)}
+    changed();drawOv();return}
   if(T.has(e.pointerId)){
     T.delete(e.pointerId);
-    if(!T.size&&tap){  // 指のタップ: 校正点・消しゴム・文字の位置指定/選択
-      if(e.type==='pointerup'&&!tap.moved&&!tap.multi&&Date.now()-tap.t<500&&['cal','erase','text'].includes(S.tool)&&inOv(tap.x,tap.y)){
+    if(!T.size&&tap){  // 指のタップ: 校正点・測定点・消しゴム・文字・楕円
+      if(e.type==='pointerup'&&!tap.moved&&!tap.multi&&Date.now()-tap.t<500&&['cal','meas','erase','text','ell'].includes(S.tool)&&inOv(tap.x,tap.y)){
         const r=stage.getBoundingClientRect();act([(tap.x-r.left)/S.zoom,(tap.y-r.top)/S.zoom],false)}
       tap=null}
-    if(G&&G.z!==S.zoom)sched(0);   // ピンチ後に高解像度で再描画
+    if(G&&G.z!==S.zoom)sched(0);
     startG();return;
   }
-  if(e.pointerId===penId){penId=null;endStroke()}
+  if(e.pointerId===penId){penId=null;
+    if((S.tool==='cal'||S.tool==='meas')&&S.hv&&e.type==='pointerup')commitPt(S.hv.p);else endStroke()}
 }
 view.addEventListener('pointerup',up);view.addEventListener('pointercancel',up);
+/* ---- 校正・編集・表示操作 ---- */
+$('calok').onclick=()=>{
+  const m=parseFloat($('calv').value);if(!(m>0)){alert('0より大きい距離(m)を入力してください');return}
+  if(S.cal.length<2)return;
+  S.pages[S.cur].cal={a:S.cal[0],b:S.cal[1],m};changed();tool('pen');flash('校正しました(2点='+m+'m)')};
+$('calng').onclick=()=>{S.cal=[];$('calp').style.display='none';drawOv()};
+$('undo').onclick=()=>{if(!S.pdf)return;S.pages[S.cur].strokes.pop();changed();redraw()};
+$('clear').onclick=()=>{if(S.pdf&&confirm('このページのひび割れ線をすべて消しますか?')){S.pages[S.cur].strokes=[];changed();redraw()}};
+$('zi').onclick=()=>setZoom(S.zoom*1.25);$('zo').onclick=()=>setZoom(S.zoom/1.25);$('fit').onclick=fit;
+$('prev').onclick=()=>{if(S.pdf&&S.cur>0){S.cur--;S.cal=[];S.sel=-1;S.esel=-1;render()}};
+$('next').onclick=()=>{if(S.pdf&&S.cur<S.pages.length-1){S.cur++;S.cal=[];S.sel=-1;S.esel=-1;render()}};
 view.addEventListener('wheel',e=>{if(e.ctrlKey&&S.pdf){e.preventDefault();setZoom(S.zoom*(e.deltaY<0?1.1:1/1.1),e.clientX,e.clientY)}},{passive:false});
 window.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='z'){$('undo').click()}});
 window.addEventListener('beforeunload',e=>{if(S.dirty){e.preventDefault();e.returnValue=''}});
@@ -296,7 +412,7 @@ async function save(quiet){
   const name=$('site').value.trim();
   if(!S.pdf){alert('先にPDFを開いてください');return}
   if(!name){alert('現場名を入力してください');$('site').focus();return}
-  try{await tx('readwrite',s=>s.put({name,bytes:S.bytes,pages:S.pages.map(p=>({cal:p.cal,strokes:p.strokes,texts:p.texts})),updated:Date.now()}));
+  try{await tx('readwrite',s=>s.put({name,bytes:S.bytes,pages:S.pages.map(p=>({cal:p.cal,strokes:p.strokes,texts:p.texts,ells:p.ells,meas:p.meas})),updated:Date.now()}));
     S.dirty=false;if(!quiet)flash('「'+name+'」を保存しました');}
   catch(e){alert('保存に失敗しました: '+(e&&e.message||e))}
 }
