@@ -22,7 +22,7 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
 .sep{width:1px;align-self:stretch;background:#5b636b;margin:0 2px}
 #status{font-size:13px;color:#cfd4d8;padding:0 4px}
 #status b{color:#fff}
-#view{flex:1;overflow:auto;position:relative;background:#aaa8a1;-webkit-overflow-scrolling:touch}
+#view{touch-action:none;flex:1;overflow:auto;position:relative;background:#aaa8a1;-webkit-overflow-scrolling:touch}
 #stage{position:relative;margin:12px auto;box-shadow:0 2px 10px #0006;background:#fff}
 #stage canvas{display:block}
 #ov{position:absolute;left:0;top:0}
@@ -55,7 +55,6 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
   <span class="sep"></span>
   <button id="zo">−</button><button id="zi">＋</button><button id="fit">全体</button>
   <button id="prev">◀</button><span id="pg" style="min-width:52px;text-align:center">0/0</span><button id="next">▶</button>
-  <label style="font-size:13px;display:flex;align-items:center;gap:4px"><input id="penonly" type="checkbox">Pencil優先(指で描かない)</label>
   <span id="status"></span>
 </div>
 <div id="view">
@@ -65,7 +64,7 @@ input[type=text],input[type=number]{font:inherit;font-size:16px;min-height:44px;
     <button id="calok" class="pri">設定</button><button id="calng">やり直す</button>
   </div>
   <div id="stage" style="display:none"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
-  <div id="empty">PDFの平面図を開いてください。<br>①校正で寸法が分かる2点をタップして実寸(m)を入力<br>②ペンでひび割れをなぞると長さと総計が出ます。</div>
+  <div id="empty">PDFの平面図を開いてください。<br>①校正で寸法が分かる2点をタップして実寸(m)を入力<br>②ペン(Apple Pencil)でひび割れをなぞると長さと総計が出ます。<br>指は移動(ドラッグ)とピンチ拡大縮小専用です。</div>
 </div>
 <div id="tot">
   <span><small>全ページ総計</small> <span class="big" id="tall">0.00</span> m</span>
@@ -168,15 +167,24 @@ $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
 /* ---------- ツール ---------- */
 function tool(t){S.tool=t;S.cal=[];S.cur_s=null;$('calp').style.display='none';
   ['hand','cal','pen','erase'].forEach(n=>$('t-'+n).classList.toggle('on',n===t));
-  ov.style.touchAction=t==='hand'?'auto':'none';ov.style.cursor=t==='hand'?'grab':'crosshair';redraw()}
+  view.style.cursor=t==='hand'?'grab':'crosshair';redraw()}
 ['hand','cal','pen','erase'].forEach(n=>$('t-'+n).onclick=()=>tool(n));
-ov.style.touchAction='none';
 const pos=e=>{const r=ov.getBoundingClientRect();return[(e.clientX-r.left)/S.zoom,(e.clientY-r.top)/S.zoom]};
-ov.addEventListener('pointerdown',e=>{
-  if(!S.pdf||S.tool==='hand')return;
-  if($('penonly').checked&&e.pointerType==='touch')return;
-  e.preventDefault();ov.setPointerCapture(e.pointerId);const p=pos(e),pg=S.pages[S.cur];
-  if(S.tool==='pen'){S.cur_s=[p]}
+const inOv=(x,y)=>{const r=ov.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom};
+const T=new Map();let G=null,tap=null,penId=null;
+document.addEventListener('gesturestart',e=>e.preventDefault());
+function cssZoom(z){S.zoom=z;const pg=S.pages[S.cur],w=pg.w*z+'px',h=pg.h*z+'px';cv.style.width=ov.style.width=w;cv.style.height=ov.style.height=h;stage.style.width=w;stage.style.height=h}
+const cen=()=>{const p=[...T.values()];return p.length>1?[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2]:p[0]};
+const d2=p=>Math.hypot(p[0][0]-p[1][0],p[0][1]-p[1][1]);
+function startG(){if(!T.size){G=null;return}const c=cen(),r=ov.getBoundingClientRect(),p=[...T.values()];
+  G={z:S.zoom,d:p.length>1?d2(p):0,ux:(c[0]-r.left)/S.zoom,uy:(c[1]-r.top)/S.zoom,two:p.length>1}}
+function moveG(){const p=[...T.values()],c=cen();let nz=S.zoom;
+  if(G.two&&p.length>1)nz=Math.max(.15,Math.min(8,G.z*d2(p)/G.d));
+  if(nz!==S.zoom)cssZoom(nz);
+  const r=ov.getBoundingClientRect();view.scrollLeft+=r.left+G.ux*S.zoom-c[0];view.scrollTop+=r.top+G.uy*S.zoom-c[1]}
+function act(p,isPen){
+  const pg=S.pages[S.cur];
+  if(S.tool==='pen'){if(isPen){S.cur_s=[p];redraw()}}
   else if(S.tool==='cal'){
     if(S.cal.length>=2)S.cal=[];S.cal.push(p);
     if(S.cal.length===2){$('calp').style.display='flex';$('calv').value='';setTimeout(()=>$('calv').focus(),50)}
@@ -186,19 +194,43 @@ ov.addEventListener('pointerdown',e=>{
     pg.strokes.forEach((s,i)=>s.forEach(q=>{const d=dist(q,p);if(d<bd){bd=d;best=i}}));
     if(best>=0){pg.strokes.splice(best,1);changed();redraw()}
   }
+}
+view.addEventListener('pointerdown',e=>{
+  if(!S.pdf||e.target.closest('#calp'))return;
+  if(e.pointerType==='touch'||S.tool==='hand'){  // 指=移動・ピンチ拡大縮小
+    e.preventDefault();view.setPointerCapture(e.pointerId);
+    if(T.size)tap&&(tap.multi=true);else tap={x:e.clientX,y:e.clientY,t:Date.now(),moved:false,multi:false};
+    T.set(e.pointerId,[e.clientX,e.clientY]);startG();return;
+  }
+  if(!inOv(e.clientX,e.clientY))return;       // ペン/マウス=描画
+  e.preventDefault();view.setPointerCapture(e.pointerId);penId=e.pointerId;act(pos(e),true);
 });
-ov.addEventListener('pointermove',e=>{
-  if(!S.cur_s)return;e.preventDefault();
-  const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
-  evs.forEach(ev=>{const p=pos(ev),l=S.cur_s[S.cur_s.length-1];if(dist(p,l)*S.zoom>=2)S.cur_s.push(p)});
-  redraw();
+view.addEventListener('pointermove',e=>{
+  if(T.has(e.pointerId)){e.preventDefault();T.set(e.pointerId,[e.clientX,e.clientY]);
+    if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>8)tap.moved=true;moveG();return}
+  if(S.cur_s&&e.pointerId===penId){e.preventDefault();
+    const evs=e.getCoalescedEvents?e.getCoalescedEvents():[e];
+    evs.forEach(ev=>{const p=pos(ev),l=S.cur_s[S.cur_s.length-1];if(dist(p,l)*S.zoom>=2)S.cur_s.push(p)});
+    redraw();}
 });
 function endStroke(){
   if(!S.cur_s)return;const s=S.cur_s;S.cur_s=null;
   if(s.length>=2){S.pages[S.cur].strokes.push(smooth(s));changed()}
   redraw();
 }
-ov.addEventListener('pointerup',endStroke);ov.addEventListener('pointercancel',endStroke);
+function up(e){
+  if(T.has(e.pointerId)){
+    T.delete(e.pointerId);
+    if(!T.size&&tap){  // 指のタップ: 校正点指定・消しゴムのみ
+      if(e.type==='pointerup'&&!tap.moved&&!tap.multi&&Date.now()-tap.t<500&&(S.tool==='cal'||S.tool==='erase')&&inOv(tap.x,tap.y)){
+        const r=ov.getBoundingClientRect();act([(tap.x-r.left)/S.zoom,(tap.y-r.top)/S.zoom],false)}
+      tap=null}
+    if(G&&G.z!==S.zoom)render();   // ピンチ後に高解像度で再描画
+    startG();return;
+  }
+  if(e.pointerId===penId){penId=null;endStroke()}
+}
+view.addEventListener('pointerup',up);view.addEventListener('pointercancel',up);
 $('calok').onclick=()=>{
   const m=parseFloat($('calv').value);if(!(m>0)){alert('0より大きい距離(m)を入力してください');return}
   S.pages[S.cur].cal={a:S.cal[0],b:S.cal[1],m};S.cal=[];$('calp').style.display='none';changed();redraw();tool('pen')};
